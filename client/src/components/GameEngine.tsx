@@ -19,23 +19,41 @@ interface Entity {
   speedY?: number;
   isJoker?: boolean;
   markedForDeletion?: boolean;
+  rotation?: number;
+}
+
+interface Star {
+  x: number;
+  y: number;
+  z: number;
+  size: number;
+}
+
+interface Trail {
+  x: number;
+  y: number;
+  age: number;
+  color: string;
 }
 
 export function GameEngine({ betAmount, difficulty, onGameEnd }: GameEngineProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [countdown, setCountdown] = useState(30); // 30 second survival
+  const [countdown, setCountdown] = useState(30);
   const [score, setScore] = useState(0);
   
-  // Game State Ref (Mutable for requestAnimationFrame)
+  // Game State Ref
   const gameState = useRef({
     isPlaying: false,
     score: 0,
     timeRemaining: 30,
-    player: { x: 150, y: 500, width: 30, height: 40, color: "#00FFFF" },
+    player: { x: 150, y: 500, width: 40, height: 50, color: "#00FFFF", rotation: 0 },
     bullets: [] as Entity[],
     enemies: [] as Entity[],
     particles: [] as any[],
+    trails: [] as Trail[],
+    stars: [] as Star[],
+    starOffset: 0,
     lastShot: 0,
     lastEnemySpawn: 0,
     hitJoker: false,
@@ -75,16 +93,148 @@ export function GameEngine({ betAmount, difficulty, onGameEnd }: GameEngineProps
     requestAnimationFrame(gameLoop);
   };
 
-  const createExplosion = (x: number, y: number, color: string) => {
-    for (let i = 0; i < 15; i++) {
-      gameState.current.particles.push({
-        x, y,
-        vx: (Math.random() - 0.5) * 10,
-        vy: (Math.random() - 0.5) * 10,
-        life: 1,
-        color
+  const initStars = (canvas: HTMLCanvasElement) => {
+    const stars: Star[] = [];
+    for (let i = 0; i < 200; i++) {
+      stars.push({
+        x: Math.random() * canvas.width,
+        y: Math.random() * canvas.height,
+        z: Math.random() * 100,
+        size: Math.random() * 1.5
       });
     }
+    gameState.current.stars = stars;
+  };
+
+  const createExplosion = (x: number, y: number, color: string, isJoker: boolean = false) => {
+    const particleCount = isJoker ? 30 : 15;
+    const speed = isJoker ? 15 : 10;
+    
+    for (let i = 0; i < particleCount; i++) {
+      gameState.current.particles.push({
+        x, y,
+        vx: (Math.random() - 0.5) * speed,
+        vy: (Math.random() - 0.5) * speed,
+        life: 1,
+        color: isJoker ? (Math.random() > 0.5 ? "#FFFF00" : "#FF00FF") : color,
+        size: isJoker ? Math.random() * 8 + 4 : Math.random() * 4 + 2
+      });
+    }
+  };
+
+  const drawPlayerShip = (ctx: CanvasRenderingContext2D, x: number, y: number, color: string) => {
+    ctx.save();
+    ctx.translate(x, y);
+    
+    // Glow effect
+    ctx.shadowBlur = 20;
+    ctx.shadowColor = color;
+    ctx.fillStyle = color;
+    ctx.globalAlpha = 0.3;
+    ctx.beginPath();
+    ctx.arc(0, 0, 30, 0, Math.PI * 2);
+    ctx.fill();
+    
+    ctx.globalAlpha = 1;
+    ctx.shadowBlur = 15;
+    ctx.shadowColor = color;
+    
+    // Main body (triangle pointing up)
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(0, -20);
+    ctx.lineTo(15, 15);
+    ctx.lineTo(0, 5);
+    ctx.lineTo(-15, 15);
+    ctx.closePath();
+    ctx.fill();
+    
+    // Cockpit
+    ctx.fillStyle = "#FFFFFF";
+    ctx.globalAlpha = 0.8;
+    ctx.beginPath();
+    ctx.arc(0, -5, 4, 0, Math.PI * 2);
+    ctx.fill();
+    
+    // Engines
+    ctx.fillStyle = "#FF6600";
+    ctx.globalAlpha = 0.6;
+    ctx.fillRect(-8, 12, 4, 8);
+    ctx.fillRect(4, 12, 4, 8);
+    
+    ctx.restore();
+  };
+
+  const drawEnemy = (ctx: CanvasRenderingContext2D, x: number, y: number, color: string, isJoker: boolean) => {
+    ctx.save();
+    ctx.translate(x, y);
+    
+    if (isJoker) {
+      // Joker ship - spinning hazard symbol
+      ctx.shadowBlur = 25;
+      ctx.shadowColor = color;
+      ctx.fillStyle = color;
+      ctx.globalAlpha = 0.4;
+      ctx.beginPath();
+      ctx.arc(0, 0, 25, 0, Math.PI * 2);
+      ctx.fill();
+      
+      ctx.globalAlpha = 1;
+      // Draw star pattern
+      for (let i = 0; i < 6; i++) {
+        const angle = (i / 6) * Math.PI * 2;
+        const x1 = Math.cos(angle) * 20;
+        const y1 = Math.sin(angle) * 20;
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(x1, y1, 6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      // Regular enemy - diamond/arrow shape
+      ctx.shadowBlur = 15;
+      ctx.shadowColor = color;
+      ctx.fillStyle = color;
+      
+      ctx.beginPath();
+      ctx.moveTo(0, 20);     // Bottom point
+      ctx.lineTo(15, 0);      // Right
+      ctx.lineTo(0, -15);     // Top
+      ctx.lineTo(-15, 0);     // Left
+      ctx.closePath();
+      ctx.fill();
+      
+      // Inner accent
+      ctx.fillStyle = "#FFFFFF";
+      ctx.globalAlpha = 0.5;
+      ctx.beginPath();
+      ctx.moveTo(0, 10);
+      ctx.lineTo(8, 0);
+      ctx.lineTo(0, -8);
+      ctx.lineTo(-8, 0);
+      ctx.closePath();
+      ctx.fill();
+    }
+    
+    ctx.restore();
+  };
+
+  const drawBullet = (ctx: CanvasRenderingContext2D, x: number, y: number, color: string) => {
+    ctx.save();
+    ctx.shadowBlur = 10;
+    ctx.shadowColor = color;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(x, y, 4, 0, Math.PI * 2);
+    ctx.fill();
+    
+    // Trailing glow
+    ctx.globalAlpha = 0.3;
+    ctx.beginPath();
+    ctx.arc(x, y, 8, 0, Math.PI * 2);
+    ctx.fill();
+    
+    ctx.restore();
   };
 
   const gameLoop = (timestamp: number) => {
@@ -102,12 +252,12 @@ export function GameEngine({ betAmount, difficulty, onGameEnd }: GameEngineProps
     // Shooting
     if (timestamp - gameState.current.lastShot > 300) {
       bullets.push({
-        x: player.x + player.width / 2 - 2,
-        y: player.y,
-        width: 4,
+        x: player.x,
+        y: player.y - 20,
+        width: 8,
         height: 15,
         color: "#FF00FF",
-        speedY: -10
+        speedY: -12
       });
       gameState.current.lastShot = timestamp;
     }
@@ -116,32 +266,52 @@ export function GameEngine({ betAmount, difficulty, onGameEnd }: GameEngineProps
     if (timestamp - gameState.current.lastEnemySpawn > diff.spawnRate) {
       const isJoker = Math.random() < diff.jokerChance;
       enemies.push({
-        x: Math.random() * (canvas.width - 40),
-        y: -40,
+        x: Math.random() * (canvas.width - 40) + 20,
+        y: -30,
         width: 40,
         height: 40,
-        color: isJoker ? "#FFFF00" : "#FF0000",
+        color: isJoker ? "#FFFF00" : (Math.random() > 0.5 ? "#FF3366" : "#FF6600"),
         speedY: diff.enemySpeed + (Math.random() * 2),
-        isJoker
+        isJoker,
+        rotation: 0
       });
       gameState.current.lastEnemySpawn = timestamp;
     }
 
     // Move Bullets
-    bullets.forEach(b => { b.y += b.speedY!; });
+    bullets.forEach(b => { 
+      b.y += b.speedY!;
+      gameState.current.trails.push({
+        x: b.x,
+        y: b.y,
+        age: 0,
+        color: b.color
+      });
+    });
     gameState.current.bullets = bullets.filter(b => b.y > -20 && !b.markedForDeletion);
 
     // Move Enemies
-    enemies.forEach(e => { e.y += e.speedY!; });
+    enemies.forEach(e => { 
+      e.y += e.speedY!;
+      e.rotation = (e.rotation || 0) + 2;
+    });
     gameState.current.enemies = enemies.filter(e => e.y < canvas.height + 20 && !e.markedForDeletion);
 
     // Move Particles
     gameState.current.particles.forEach(p => {
       p.x += p.vx;
       p.y += p.vy;
+      p.vy += 0.2; // Gravity
       p.life -= 0.05;
     });
     gameState.current.particles = gameState.current.particles.filter(p => p.life > 0);
+
+    // Age trails
+    gameState.current.trails.forEach(t => t.age += 0.1);
+    gameState.current.trails = gameState.current.trails.filter(t => t.age < 1);
+
+    // Star parallax
+    gameState.current.starOffset += diff.enemySpeed * 0.3;
 
     // Collisions (Bullet -> Enemy)
     bullets.forEach(b => {
@@ -151,11 +321,10 @@ export function GameEngine({ betAmount, difficulty, onGameEnd }: GameEngineProps
             b.y < e.y + e.height && b.y + b.height > e.y) {
           b.markedForDeletion = true;
           e.markedForDeletion = true;
-          createExplosion(e.x + e.width/2, e.y + e.height/2, e.color);
+          createExplosion(e.x, e.y, e.color, e.isJoker);
           
           if (e.isJoker) {
             gameState.current.hitJoker = true;
-            // Determine fate: Win Max or Lose All
             gameState.current.lostToJoker = Math.random() > 0.5;
             endMatch();
           } else {
@@ -168,59 +337,79 @@ export function GameEngine({ betAmount, difficulty, onGameEnd }: GameEngineProps
 
     // Collision (Enemy -> Player)
     enemies.forEach(e => {
-      if (!e.markedForDeletion &&
-          player.x < e.x + e.width && player.x + player.width > e.x &&
-          player.y < e.y + e.height && player.y + player.height > e.y) {
-        createExplosion(player.x + player.width/2, player.y + player.height/2, player.color);
-        endMatch(); // Player died
+      if (!e.markedForDeletion) {
+        const dist = Math.hypot(e.x - player.x, e.y - player.y);
+        if (dist < 35) {
+          createExplosion(player.x, player.y, player.color);
+          endMatch();
+        }
       }
     });
 
     // 2. DRAW
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    // Background
+    ctx.fillStyle = "#0a0e27";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
     
-    // Draw grid (retro effect)
-    ctx.strokeStyle = "rgba(0, 255, 255, 0.1)";
+    // Draw parallax starfield
+    if (gameState.current.stars.length === 0) {
+      initStars(canvas);
+    }
+    
+    gameState.current.stars.forEach(star => {
+      const x = star.x;
+      const y = (star.y + gameState.current.starOffset) % canvas.height;
+      const brightness = star.z / 100;
+      ctx.fillStyle = `rgba(255, 255, 255, ${brightness * 0.8})`;
+      ctx.beginPath();
+      ctx.arc(x, y, star.size, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    
+    // Draw grid effect (scrolling)
+    ctx.strokeStyle = "rgba(0, 255, 255, 0.08)";
     ctx.lineWidth = 1;
-    const offset = (timestamp / 20) % 40;
+    const gridOffset = (gameState.current.starOffset / 2) % 40;
     for (let i = 0; i < canvas.height; i += 40) {
       ctx.beginPath();
-      ctx.moveTo(0, i + offset);
-      ctx.lineTo(canvas.width, i + offset);
+      ctx.moveTo(0, i + gridOffset);
+      ctx.lineTo(canvas.width, i + gridOffset);
       ctx.stroke();
     }
 
-    // Draw Player
-    ctx.fillStyle = player.color;
-    ctx.shadowBlur = 10;
-    ctx.shadowColor = player.color;
-    ctx.fillRect(player.x, player.y, player.width, player.height);
-    ctx.shadowBlur = 0;
+    // Draw trails
+    gameState.current.trails.forEach(t => {
+      ctx.fillStyle = t.color;
+      ctx.globalAlpha = (1 - t.age) * 0.6;
+      ctx.beginPath();
+      ctx.arc(t.x, t.y, 3, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    ctx.globalAlpha = 1;
 
     // Draw Bullets
     bullets.forEach(b => {
-      ctx.fillStyle = b.color;
-      ctx.fillRect(b.x, b.y, b.width, b.height);
+      drawBullet(ctx, b.x + b.width / 2, b.y, b.color);
     });
 
     // Draw Enemies
     enemies.forEach(e => {
-      ctx.fillStyle = e.color;
-      if (e.isJoker) {
-        ctx.shadowBlur = 15;
-        ctx.shadowColor = e.color;
-      }
-      ctx.fillRect(e.x, e.y, e.width, e.height);
-      ctx.shadowBlur = 0;
+      drawEnemy(ctx, e.x, e.y, e.color, e.isJoker || false);
     });
+
+    // Draw Player
+    drawPlayerShip(ctx, player.x, player.y, player.color);
 
     // Draw Particles
     gameState.current.particles.forEach(p => {
       ctx.fillStyle = p.color;
       ctx.globalAlpha = p.life;
+      ctx.shadowBlur = 8;
+      ctx.shadowColor = p.color;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, p.size || 3, 0, Math.PI * 2);
       ctx.fill();
+      ctx.shadowBlur = 0;
       ctx.globalAlpha = 1;
     });
 
